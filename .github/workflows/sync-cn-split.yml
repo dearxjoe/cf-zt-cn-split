@@ -1,5 +1,11 @@
 name: 每周同步 CN Split Tunnels 到 Cloudflare Zero Trust
-# 默认最小权限；写权限只在 keepalive job 内单独授予（见 jobs.keepalive.permissions）。
+# 改动说明（相对原版）：
+# 原版一个 workflow 只跑一次脚本，CF_PROFILE_ID 留空 = 只改 Default（电脑端）。
+# 本版在同一个 sync job 里顺序跑两次脚本：
+#   第 1 次：CF_PROFILE_ID 为空 -> 改 Default（电脑端）
+#   第 2 次：CF_PROFILE_ID = secrets.CF_PROFILE_ID_MOBILE -> 改手机端自定义策略
+# 两次共用同一份拉取到的规则逻辑，脚本每次运行都会重新拉取最新 CN IP 数据。
+# keepalive job 保持原样，只有一个，避免两个 workflow 抢着推 .last-sync。
 permissions:
   contents: read
 
@@ -14,7 +20,7 @@ concurrency:
 
 jobs:
   sync:
-    name: 同步 Split Tunnels
+    name: 同步 Split Tunnels（电脑端 + 手机端）
     runs-on: ubuntu-latest
     timeout-minutes: 15    # 正常耗时数秒；超时后作业会被终止，保活作业仍可继续
     permissions:
@@ -33,13 +39,26 @@ jobs:
       - name: 安装依赖
         run: pip install --disable-pip-version-check -r requirements.txt
 
-      - name: 运行同步脚本
+      - name: 运行同步脚本（电脑端 / 默认策略）
         env:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_PROFILE_ID: ${{ secrets.CF_PROFILE_ID }}
           MODE: exclude                     # 可改成 include
         run: python cf-zt-cn-split.py
+
+      - name: 运行同步脚本（手机端策略）
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_PROFILE_ID: ${{ secrets.CF_PROFILE_ID_MOBILE }}
+          MODE: exclude                     # 可改成 include
+        run: |
+          if [ -z "$CF_PROFILE_ID" ]; then
+            echo "❌ 未配置 CF_PROFILE_ID_MOBILE Secret：请先在仓库 Secrets 里添加手机端策略的 Profile ID"
+            exit 1
+          fi
+          python cf-zt-cn-split.py
 
   keepalive:
     name: 保活提交
@@ -58,7 +77,8 @@ jobs:
           # 必须检出默认分支：workflow_dispatch 可以指定任意分支，若沿用该分支，
           # 保活提交会把该分支的历史一并推入默认分支
           ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 0          # 完整历史，保证 rebase 在浅克隆下也能正常工作
+          fetch-depth: 0
+          # 完整历史，保证 rebase 在浅克隆下也能正常工作
 
       - name: 更新时间戳并推送
         env:
